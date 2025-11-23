@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Hand Gesture Volume Control</title>
+  <style>
+    html, body {
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      background: #d61717;
+      color: #c71717;
+      font-family: 'Segoe UI', Arial, sans-serif;
+      overflow: hidden;
+    }
+    #container {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #181818;
+    }
+    #videoElement {
+      display: none;
+    }
+    #canvasElement {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 2;
+    }
+    /* FPS removed */
+  </style>
+</head>
+<body>
+  <div id="container">
+    <video id="videoElement" autoplay playsinline></video>
+    <canvas id="canvasElement"></canvas>
+    <!-- FPS removed -->
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script>
+    const video = document.getElementById('videoElement');
+    const canvas = document.getElementById('canvasElement');
+    const ctx = canvas.getContext('2d');
+
+    // Responsive canvas
+    function resizeCanvas() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    // MediaPipe Hands setup
+    const hands = new Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.7,
+      minTrackingConfidence: 0.7
+    });
+
+    // Camera setup
+    const camera = new Camera(video, {
+      onFrame: async () => {
+        await hands.send({image: video});
+      },
+      width: 640,
+      height: 480
+    });
+    camera.start();
+
+    // Drawing utils
+    const drawConnectors = window.drawConnectors;
+    const drawLandmarks = window.drawLandmarks;
+
+    // Volume bar config
+    const BAR_X = 60;
+    const BAR_Y = 100;
+    const BAR_WIDTH = 32;
+    const BAR_HEIGHT = 300;
+    const BAR_RADIUS = 16;
+
+    // Landmark indices
+    const THUMB_TIP = 4;
+    const INDEX_TIP = 8;
+
+    // --- Gesture recognition helpers ---
+    // Returns array of booleans: [thumb, index, middle, ring, pinky] (true=up, false=down)
+    function getFingerStates(landmarks) {
+      // For each finger, compare tip.y to pip.y (except thumb: compare x for right hand, reversed for left)
+      // Indices: thumb(4,3,2), index(8,6), middle(12,10), ring(16,14), pinky(20,18)
+      const tips = [4,8,12,16,20];
+      const pips = [2,6,10,14,18];
+      let states = [];
+      // Thumb: check if tip.x < ip.x (right hand) or > (left hand)
+      const isRight = landmarks[17].x < landmarks[5].x; // rough handedness
+      if (isRight) {
+        states[0] = landmarks[4].x < landmarks[3].x - 0.02;
+      } else {
+        states[0] = landmarks[4].x > landmarks[3].x + 0.02;
+      }
+      // Other fingers: tip.y < pip.y (up)
+      for (let f = 1; f < 5; ++f) {
+        states[f] = landmarks[tips[f]].y < landmarks[pips[f]]?.y - 0.02;
+      }
+      return states;
+    }
+
+    // Gesture mapping based on finger states
+    function getGestureName(states) {
+      // states: [thumb, index, middle, ring, pinky]
+      // Map to chart gestures (simplified for demo)
+      if (states.every(s => s)) return 'Hi, hello!'; // all up
+      if (states[0] && !states[1] && !states[2] && !states[3] && !states[4]) return 'Thumbs up';
+      if (!states[0] && !states[1] && !states[2] && !states[3] && states[4]) return 'Thumbs down';
+      if (!states[0] && states[1] && !states[2] && !states[3] && !states[4]) return 'Pointing up';
+      if (!states[0] && states[1] && states[2] && !states[3] && !states[4]) return 'Victory';
+      if (!states[0] && states[1] && states[2] && states[3] && states[4]) return 'Hello';
+      if (states[0] && states[1] && !states[2] && !states[3] && !states[4]) return 'Love you';
+      if (!states[0] && !states[1] && !states[2] && !states[3] && !states[4]) return 'Fist';
+      // Add more as needed
+      return '';
+    }
+
+    // Hand detection only
+    hands.onResults(results => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      // Draw video (not mirrored)
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      let volumePercent = 0;
+      let gestureMsg = '';
+      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        const landmarks = results.multiHandLandmarks[0];
+        // Draw connections
+        drawConnectors(ctx, landmarks, Hands.HAND_CONNECTIONS, {color: '#00e6ff', lineWidth: 4});
+        // Draw all landmarks in red
+        drawLandmarks(ctx, landmarks, {color: '#ff0000', lineWidth: 2, radius: 7});
+        // Connect all 21 points in order
+        ctx.save();
+        ctx.beginPath();
+        for (let i = 0; i < landmarks.length; ++i) {
+          const lm = landmarks[i];
+          if (i === 0) {
+            ctx.moveTo(lm.x * canvas.width, lm.y * canvas.height);
+          } else {
+            ctx.lineTo(lm.x * canvas.width, lm.y * canvas.height);
+          }
+        }
+        // Optionally close the loop
+        ctx.lineTo(landmarks[0].x * canvas.width, landmarks[0].y * canvas.height);
+        ctx.strokeStyle = '#ffcc00';
+        ctx.lineWidth = 2;
+        ctx.globalAlpha = 0.7;
+        ctx.stroke();
+        ctx.globalAlpha = 1.0;
+        ctx.restore();
+        // Connect all fingertips
+        const FINGER_TIPS = [4, 8, 12, 16, 20];
+        ctx.save();
+        ctx.beginPath();
+        for (let f = 0; f < 5; ++f) {
+          const tip = landmarks[FINGER_TIPS[f]];
+          if (f === 0) {
+            ctx.moveTo(tip.x * canvas.width, tip.y * canvas.height);
+          } else {
+            ctx.lineTo(tip.x * canvas.width, tip.y * canvas.height);
+          }
+        }
+        ctx.closePath();
+        ctx.strokeStyle = '#00ff44';
+        ctx.lineWidth = 4;
+        ctx.globalAlpha = 0.7;
+        ctx.stroke();
+        ctx.globalAlpha = 1.0;
+        ctx.restore();
+        // Highlight all fingertips
+        FINGER_TIPS.forEach(idx => {
+          const lm = landmarks[idx];
+          ctx.beginPath();
+          ctx.arc(lm.x * canvas.width, lm.y * canvas.height, 18, 0, 2 * Math.PI);
+          ctx.fillStyle = '#00ff44';
+          ctx.shadowColor = '#00ff44';
+          ctx.shadowBlur = 12;
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        });
+        // Draw line between thumb tip and index tip for volume
+        const t = landmarks[THUMB_TIP];
+        const i = landmarks[INDEX_TIP];
+        ctx.beginPath();
+        ctx.moveTo(t.x * canvas.width, t.y * canvas.height);
+        ctx.lineTo(i.x * canvas.width, i.y * canvas.height);
+        ctx.strokeStyle = '#00ff44';
+        ctx.lineWidth = 8;
+        ctx.globalAlpha = 0.5;
+        ctx.stroke();
+        ctx.globalAlpha = 1.0;
+        // Calculate distance (normalized to canvas diagonal)
+        const dx = (t.x - i.x) * canvas.width;
+        const dy = (t.y - i.y) * canvas.height;
+        const dist = Math.sqrt(dx*dx + dy*dy);
+        // Map distance to volume (tune min/max for hand size)
+        const minDist = 30, maxDist = 220;
+        let vol = (dist - minDist) / (maxDist - minDist);
+        vol = Math.max(0, Math.min(1, vol));
+        volumePercent = Math.round(vol * 100);
+        // --- Gesture recognition ---
+        const fingerStates = getFingerStates(landmarks);
+        gestureMsg = getGestureName(fingerStates);
+        // Draw gesture message above the center of the hand's bounding box
+        if (gestureMsg) {
+          let minX = Math.min(...landmarks.map(lm => lm.x));
+          let maxX = Math.max(...landmarks.map(lm => lm.x));
+          let minY = Math.min(...landmarks.map(lm => lm.y));
+          let centerX = (minX + maxX) / 2;
+          ctx.save();
+          ctx.font = 'bold 2.2em Segoe UI, Arial';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#fff';
+          ctx.shadowBlur = 0;
+          ctx.fillText(gestureMsg, centerX * canvas.width, (minY * canvas.height) - 30);
+          ctx.restore();
+        }
+      }
+      // Draw volume bar
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(BAR_X + BAR_RADIUS, BAR_Y);
+      ctx.lineTo(BAR_X + BAR_WIDTH - BAR_RADIUS, BAR_Y);
+      ctx.quadraticCurveTo(BAR_X + BAR_WIDTH, BAR_Y, BAR_X + BAR_WIDTH, BAR_Y + BAR_RADIUS);
+      ctx.lineTo(BAR_X + BAR_WIDTH, BAR_Y + BAR_HEIGHT - BAR_RADIUS);
+      ctx.quadraticCurveTo(BAR_X + BAR_WIDTH, BAR_Y + BAR_HEIGHT, BAR_X + BAR_WIDTH - BAR_RADIUS, BAR_Y + BAR_HEIGHT);
+      ctx.lineTo(BAR_X + BAR_RADIUS, BAR_Y + BAR_HEIGHT);
+      ctx.quadraticCurveTo(BAR_X, BAR_Y + BAR_HEIGHT, BAR_X, BAR_Y + BAR_HEIGHT - BAR_RADIUS);
+      ctx.lineTo(BAR_X, BAR_Y + BAR_RADIUS);
+      ctx.quadraticCurveTo(BAR_X, BAR_Y, BAR_X + BAR_RADIUS, BAR_Y);
+      ctx.closePath();
+      ctx.strokeStyle = '#444';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.clip();
+      // Fill volume
+      const filledHeight = BAR_HEIGHT * (volumePercent / 100);
+      ctx.fillStyle = '#00ff44';
+      ctx.fillRect(BAR_X, BAR_Y + BAR_HEIGHT - filledHeight, BAR_WIDTH, filledHeight);
+      ctx.restore();
+      // Draw volume %
+      ctx.save();
+      ctx.font = 'bold 2.1em Segoe UI, Arial';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#00ff44';
+      ctx.shadowColor = '#000';
+      ctx.shadowBlur = 8;
+      ctx.fillText(volumePercent + '%', BAR_X + BAR_WIDTH/2, BAR_Y + BAR_HEIGHT + 48);
+      ctx.restore();
+    });
+  </script>
+</body>
+</html>
